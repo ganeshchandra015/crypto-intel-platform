@@ -1,0 +1,16 @@
+# Environments
+.venv/
+env/
+__pycache__/
+*.pyc
+
+# Local Data and Configs
+local_data/
+.vscode/
+
+# OS generated files
+.DS_Store
+Thumbs.db
+
+# Logs and databases
+*.log
