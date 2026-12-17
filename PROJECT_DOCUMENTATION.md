@@ -87,11 +87,10 @@ flowchart TD
         WF --> ANALYTICS
     end
 ```
-
 ---
 
 ## 5. Security & Storage Access Flow
-```Mermaid
+```mermaid
 flowchart LR
     A[Databricks Workflow Task] --> B[Python Ingestion Client]
     C[Azure Key Vault: kv-crypto-intel-dev] --> D[Key Vault-backed Secret Scope]
@@ -106,44 +105,44 @@ flowchart LR
 ## 6. Layer Responsibilities
 
 | Layer | Physical Path / Catalog Target | Storage Format | Contract & Idempotency Strategy |
-|-------|--------------------------------|----------------|--------------------------------|
-| Raw Landing | delta_icbd_joe.bronze.raw_market_snapshots | Delta Lake | Append-only source-shaped Delta table with system audit columns (ingest_ts, ...) |
-| Bronze | delta_icbd_joe.bronze.raw_market_snapshots | Delta Lake | Append-only source-shaped Delta table with system audit columns |
-| Silver Quarantine | delta_icbd_joe.silver.quarantine_market_transactions | Delta Lake | Quarantine layer for quality issues with explicit rejection reason and original payload |
-| Silver Curated | delta_icbd_joe.silver.fct_market_snapshots | Delta Lake | Cleaned, conformed data with dbt tests on fact contracts and schema tests |
-| Gold Analytics | delta_icbd_joe.gold.most_traded_name | Delta Lake (via dbt) | Aggregated analytics-ready tables for BI consumption |
+|-------|-------------------------------|----------------|----------------------------------|
+| Raw Landing | `abfss://cryptodata@externaldl.dfs.core.windows.net/raw/source=coingecko/...` | Immutable JSON + Metadata | Append-only UTC date & `run_id` partitioned raw API payloads |
+| Bronze | `crypto_intel_dev.bronze.raw_market_snapshots` | Delta Lake | Explicit `StructType` schema enforcement + lineage columns (`_ingested_at`, `_source_file`) |
+| Silver Quarantine | `crypto_intel_dev.silver.quarantine_market_snapshots` | Delta Lake | Isolated quality failures with explicit `rejection_reason` and original payload |
+| Silver Curated | `crypto_intel_dev.silver.fct_market_snapshots` | Delta Lake | Deduplicated, SHA-256 hashed records merged idempotently on `(coin_id, market_timestamp)` |
+| Gold Analytics | `crypto_intel_dev.gold.coin_hourly_metrics`, `crypto_intel_dev.gold.coin_volatility_signals` | Delta Lake (via dbt) | Analytics-ready marts validated with dbt uniqueness, not-null, bounds, and freshness tests |
 
 ---
 
 ## 7. Data Contracts & Table Specifications
 
-Silver Curated Table (fct_market_snapshots)
+Silver Curated Table (crypto_intel_dev.silver.fct_market_snapshots)
 - Business Key: (coin_id, market_timestamp)
 
-- Hash Check: record_hash = SHA256(concat_ws('||', coin_id, - market_timestamp, current_price, total_volume))
+- Hash Check: record_hash = SHA256(concat_ws('||', coin_id, market_timestamp, current_price, total_volume))
 
 | Column | Type | Nullable | Validation Rules | Description |
-|--------|------|----------|------------------|-------------|
-| coin_id | STRING | NO | Alpha-numeric slug | CoinGecko asset identifier (e.g., bitcoin) |
-| symbol | STRING | NO | Uppercase | Trading ticker symbol (e.g., BTC) |
-| name | STRING | NO | Non-empty | Asset display name |
-| market_timestamp | TIMESTAMP | NO | Parseable ISO-8601 | Valuation timestamp reported by source |
-| current_price | DECIMAL(18, 8) | NO | Value >0 | Spot price in USD |
-| market_cap | DECIMAL(24, 2) | YES | Value ≥0 | Market capitalization in USD |
-| total_volume | DECIMAL(24, 2) | NO | Value ≥0 | 24-hour aggregate trading volume in USD |
-| price_change_24h | DECIMAL(18, 8) | YES | Any real value | Absolute dollar change in past 24 hours |
-| market_cap_rank | INTEGER | YES | Value >0 | Current market-cap ranking |
-| record_hash | STRING | NO | 64-char Hex SHA-256 | Hash for change detection and deduplication |
-| _ingest_job_id | STRING | NO | UUID | Lineage back to pipeline execution |
-| _ingested_at | TIMESTAMP | NO | UTC Timestamp | System landing time |
+|--------|------|----------|-----------------|-------------|
+| `coin_id` | `STRING` | NO | Alpha-numeric slug | CoinGecko asset identifier (e.g., `bitcoin`) |
+| `symbol` | `STRING` | NO | Uppercase | Trading ticker symbol (e.g., `BTC`) |
+| `name` | `STRING` | NO | Non-empty | Asset display name |
+| `market_timestamp` | `TIMESTAMP` | NO | Parseable ISO-8601 | Valuation timestamp reported by source |
+| `current_price` | `DECIMAL(18, 8)` | NO | Value > 0 | Spot price in USD |
+| `market_cap` | `DECIMAL(24, 2)` | YES | Value >= 0 | Market capitalization in USD |
+| `total_volume` | `DECIMAL(24, 2)` | NO | Value >= 0 | 24-hour aggregate trading volume in USD |
+| `price_change_24h` | `DECIMAL(18, 8)` | YES | Any real value | Absolute dollar change in past 24 hours |
+| `market_cap_rank` | `INTEGER` | YES | Value > 0 | Current market-cap ranking |
+| `record_hash` | `STRING` | NO | 64-char Hex SHA-256 | Hash for change detection and deduplication |
+| `_ingest_job_id` | `STRING` | NO | UUID | Lineage back to pipeline execution |
+| `_ingested_at` | `TIMESTAMP` | NO | UTC Timestamp | System landing time |
 
-Silver Quarantine Table (quarantine_market_snapshots)
+Silver Quarantine Table (crypto_intel_dev.silver.quarantine_market_snapshots)
 | Column | Type | Description |
 |--------|------|-------------|
-| raw_payload | STRING | The unparsed or corrupted source record string |
-| rejection_reason | STRING | Explicit failure rule (e.g., MISSING_COIN_ID, NEGATIVE_PRICE, UNPARSEABLE_TIMESTAMP) |
-| failed_at | TIMESTAMP | UTC timestamp when the record was rejected |
-| _ingest_job_id | STRING | Pipeline run identifier for audit and triage |
+| `raw_payload` | `STRING` | The unparsed or corrupted source record string |
+| `rejection_reason` | `STRING` | Explicit failure rule (e.g., `MISSING_COIN_ID`, `INVALID_PRICE`, `INVALID_VOLUME`, `UNPARSEABLE_TIMESTAMP`) |
+| `failed_at` | `TIMESTAMP` | UTC timestamp when the record was rejected |
+| `_ingest_job_id` | `STRING` | Pipeline run identifier for audit and triage |
 
 ---
 
@@ -152,12 +151,11 @@ Silver Quarantine Table (quarantine_market_snapshots)
 ```
 abfss://cryptodata@externaldl.dfs.core.windows.net/
 ├── raw/
-│   └── coingecko/
-│       └── market_snapshots/
-│           └── ingest_date=YYYY-MM-DD/
-│               └── run_id=<uuid>/
-│                   ├── payload.json
-│                   └── metadata.json
+│   └── source=coingecko/
+│       └── ingest_date=YYYY-MM-DD/
+│           └── run_id=<uuid>/
+│               ├── payload.json
+│               └── metadata.json
 ├── managed/                             <-- Unity Catalog managed storage
 │   └── crypto_intel_dev/
 │       ├── bronze.db/
@@ -169,64 +167,51 @@ abfss://cryptodata@externaldl.dfs.core.windows.net/
 │           ├── coin_hourly_metrics/
 │           └── coin_volatility_signals/
 └── checkpoints/                         <-- Streaming/Incremental execution state
+
 ```
 ## 9. Pipeline Behavior & Idempotency Rules
 ### 1. Ingestion Phase
 - Pull market data for top configured assets (default: top 50 by market cap).
-
 - Wrap requests in a retry loop (bounded exponential backoff for HTTP 429, 500, 502, 503, 504).
-
-- Support a use_fixture mode for local integration testing to eliminate API quota exhaustion.
-
-- Write raw output to immutable storage path tagged by date and run_id.
-
-- Write operational metadata (endpoint, status, row_count, duration_ms).
+- Support a --use-fixture mode for local integration testing to eliminate API quota exhaustion.
+- Write raw output to an immutable storage path tagged by UTC ingest_date and run_id.
+- Write operational metadata (run_id, ingest_timestamp, source_system, endpoint, record_count).
 
 ### 2. Bronze to Silver Processing Phase
-- Read raw batch via explicit schema.
-
+- Read raw batch via explicit StructType schema.
 - Validate required fields, types, and logical boundaries.
-
-Forking Step:
-
-- Route failing records to - quarantine_market_snapshots.
-
-- Pass valid records to transformation stage.
-
+- Forking Step:
+        - Route failing records to crypto_intel_dev.silver.quarantine_market_snapshots.
+        - Pass valid records to the transformation stage.
 - Compute record_hash on valid records.
-
 - Deduplicate valid records within the current batch on (coin_id, market_timestamp).
+- Execute Delta MERGE into fct_market_snapshots:
 
-Execute Delta MERGE into fct_market_snapshots:
 ```SQL
-MERGE INTO fct_market_snapshots AS target
+MERGE INTO crypto_intel_dev.silver.fct_market_snapshots AS target
 USING valid_incoming_data AS source
-ON target.coin_id = source.coin_id 
+ON target.coin_id = source.coin_id
    AND target.market_timestamp = source.market_timestamp
 WHEN MATCHED AND target.record_hash <> source.record_hash THEN
   UPDATE SET *
 WHEN NOT MATCHED THEN
   INSERT *
+
 ```
 ### 3. Silver to Gold dbt Phase
 - Read exclusively from crypto_intel_dev.silver.fct_market_snapshots.
-
 - Compute analytical models using SQL window functions:
-
 - 1-hour return: (current_price - lag(current_price, 1)) / lag(current_price, 1)
-
 - 24-hour return: (current_price - lag(current_price, 24)) / lag(current_price, 24)
-
-- Rolling 7-day average price and rolling 7-day standard deviation (volatility).
-
-- Enforce dbt automated assertions (unique, not_null, dbt_utils.expression_is_true).
+- 7-day volatility: Rolling 7-day average price and rolling 7-day standard deviation.
+- Enforce dbt automated assertions (unique, not_null, dbt_utils.expression_is_true, source freshness).
 
 ## 10. Data Quality & Error Handling Matrix
 
 | Anomaly Type | Example Scenario | System Response | Alert Level |
-|---------------|------------------|-----------------|--------------|
-| Individual Record Error | current_price = -12.50 or unparseable timestamp | Record written to quarantine_market_snapshots. Job continues. | INFO / WARN |
-| Systemic API Schema Drift | API removes current_price column entirely | PySpark fails schema assertion. Job aborts. Raw payload preserved. | CRITICAL |
+|--------------|-----------------|-----------------|-------------|
+| Individual Record Error | `current_price = -12.50` or unparseable timestamp | Record written to `quarantine_market_snapshots`. Job continues. | INFO / WARN |
+| Systemic API Schema Drift | API removes `current_price` column entirely | PySpark fails schema assertion. Job aborts. Raw payload preserved. | CRITICAL |
 | Network / Quota Failure | HTTP 429 Rate Limit exceeded after 3 retries | Job aborts cleanly. Run metadata records HTTP status. No storage corruption. | ERROR |
 | Upstream Stale Data | API returns yesterday's timestamp | dbt freshness test flags stale partition. Metrics fail validation. | WARN |
 
@@ -240,10 +225,34 @@ WHEN NOT MATCHED THEN
 - Principle of Least Privilege: Developer workspaces and pipelines do not require Storage Account Contributor control-plane permissions.
 
 ## 12. 4-Week Accelerated Execution Plan
-- Week 1: Ingestion Engine, Local Testing & Landing ZoneBuild decoupled Python ingestion engine (CoinGeckoClient).Implement exponential backoff, rate limiting, and offline test fixtures.Implement landing zone storage writer (local file system and ADLS Gen2).Establish Unity Catalog crypto_intel_dev catalog and schema layout.
-- Week 2: Bronze & Silver Medallion with PySparkImplement PySpark explicit schema definition and JSON parsing.Build the Quarantine Engine: condition-based splitting of dirty records.Implement SHA-256 deterministic record hashing.Build the idempotent Delta Lake MERGE job with deduplication.
-- Week 3: Analytical Modeling & Data Contracts with dbtConfigure dbt-databricks connected to single-node Databricks compute.Build staging models and dimensional marts (fct_market_snapshots).Implement SQL window functions: rolling returns, moving averages, volatility.Implement dbt schema tests, data contract checks, and freshness assertions.
-- Week 4: Orchestration, CI/CD & Portfolio DefenseBuild Databricks Multi-Task Workflow tying Ingestion $\to$ Silver $\to$ dbt.Configure GitHub Actions workflow for pull-request testing and linting.Author operational runbooks and disaster recovery replay documentation.Prepare architecture defense walkthrough and technical interview talking points.
+    ## Week 1: Ingestion Engine, Local Testing & Landing Zone
+
+    - Build decoupled Python ingestion engine (`CoinGeckoClient`).
+    - Implement exponential backoff, rate limiting, and offline test fixtures.
+    - Implement landing zone storage writer (local file system and ADLS Gen2).
+    - Establish Unity Catalog `crypto_intel_dev` catalog and schema layout.
+
+    ## Week 2: Bronze & Silver Medallion with PySpark
+
+    - Implement PySpark explicit schema definition and JSON parsing.
+    - Build the Quarantine Engine: condition-based splitting of dirty records.
+    - Implement SHA-256 deterministic record hashing.
+    - Build the idempotent Delta Lake `MERGE` job with deduplication.
+
+    ## Week 3: Cloud Deployment & Analytical Modeling with dbt
+
+    - Deploy ingestion and Medallion PySpark jobs to Databricks Workflows and Unity Catalog.
+    - Configure `dbt-databricks` connected to single-node Databricks compute.
+    - Build staging models and Gold marts (`coin_hourly_metrics`, `coin_volatility_signals`).
+    - Implement SQL window functions (rolling returns, moving averages, volatility) and dbt tests.
+
+    ## Week 4: Orchestration, CI/CD & Portfolio Defense
+
+    - Build Databricks Multi-Task Workflow chaining Ingestion → Silver → dbt.
+    - Configure GitHub Actions workflow for pull-request testing and linting.
+    - Author operational runbooks and disaster recovery replay documentation.
+    - Prepare architecture defense walkthrough and technical interview talking points.
+
 
 ## 13. Definition of Done (Interview-Ready Standard)
 The platform is considered complete when:

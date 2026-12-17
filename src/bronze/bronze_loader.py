@@ -1,32 +1,15 @@
-import os
 import logging
 from pathlib import Path
-from pyspark.sql import SparkSession
-from pyspark.sql.types import StructType, StructField, StringType, DoubleType, LongType
-from pyspark.sql import functions as F
-from delta import configure_spark_with_delta_pip
+from typing import List, Union
 
-# --- THE WINDOWS NETWORKING FIX ---
-# Force IPv4 localhost and remove global Spark paths
-os.environ["SPARK_LOCAL_IP"] = "127.0.0.1"
-if "SPARK_HOME" in os.environ:
-    del os.environ["SPARK_HOME"]
+from pyspark.sql import DataFrame, SparkSession
+from pyspark.sql import functions as F
+from pyspark.sql.types import DoubleType, LongType, StringType, StructField, StructType
+
+from src.common.spark_utils import get_spark, is_databricks
 
 logger = logging.getLogger(__name__)
 
-def get_local_spark() -> SparkSession:
-    """Initializes a local Spark session with Delta Lake capabilities."""
-    builder = (SparkSession.builder 
-        .appName("CryptoIntel-Local") 
-        .config("spark.sql.extensions", "io.delta.sql.DeltaSparkSessionExtension") 
-        .config("spark.sql.catalog.spark_catalog", "org.apache.spark.sql.delta.catalog.DeltaCatalog") 
-        .config("spark.driver.bindAddress", "127.0.0.1")
-        .config("spark.driver.host", "127.0.0.1")
-        # --- THE RACE CONDITION FIX ---
-        # Use single-threaded 'local' instead of multi-threaded 'local[*]' on Windows
-        .master("local"))
-    
-    return configure_spark_with_delta_pip(builder).getOrCreate()
 
 class BronzeLoader:
     def __init__(self, spark: SparkSession):
@@ -34,54 +17,73 @@ class BronzeLoader:
         self.raw_schema = self._get_raw_schema()
 
     def _get_raw_schema(self) -> StructType:
-        """Explicit schema definition for CoinGecko API."""
+        """
+        Explicit schema contract for incoming CoinGecko /coins/markets JSON payloads.
+        Uses DoubleType for numeric financials so fractional API values are preserved
+        and safely cast to DECIMAL in Silver.
+        """
         return StructType([
             StructField("id", StringType(), True),
             StructField("symbol", StringType(), True),
             StructField("name", StringType(), True),
             StructField("current_price", DoubleType(), True),
-            StructField("market_cap", LongType(), True),
-            StructField("total_volume", LongType(), True),
+            StructField("market_cap", DoubleType(), True),
+            StructField("total_volume", DoubleType(), True),
             StructField("price_change_24h", DoubleType(), True),
             StructField("market_cap_rank", LongType(), True),
-            StructField("last_updated", StringType(), True)
+            StructField("last_updated", StringType(), True),
         ])
 
-    def load_raw_to_dataframe(self, raw_uris: list) -> "pyspark.sql.DataFrame":
-        """Reads JSON using the explicit schema and adds lineage."""
-        df = (self.spark.read
-              # --- THE JSON FORMAT FIX ---
-              .option("multiLine", "true")
-              .schema(self.raw_schema)
-              .json(raw_uris))
-        
-        # Add metadata columns for auditability
-        df = df.withColumn("_ingested_at", F.current_timestamp())
-        df = df.withColumn("_source_file", F.input_file_name())
-        
-        return df
+    def load_raw_to_dataframe(self, raw_path: Union[str, List[str]]) -> DataFrame:
+        """
+        Reads raw JSON payloads using the explicit schema and appends lineage metadata.
+        Uses _metadata.file_path for Unity Catalog compatibility.
+        """
+        df = (
+            self.spark.read
+            .option("multiLine", "true")
+            .schema(self.raw_schema)
+            .json(raw_path)
+        )
+
+        return (
+            df.withColumn("_ingested_at", F.current_timestamp())
+              .withColumn("_source_file", F.col("_metadata.file_path"))
+        )
+
+    def write_bronze_table(
+        self,
+        bronze_df: DataFrame,
+        target_table: str = "crypto_intel_dev.bronze.raw_market_snapshots",
+    ) -> None:
+        """Appends raw-shaped Bronze records to the Unity Catalog Delta table."""
+        if not is_databricks():
+            logger.info(f"Local environment detected: skipping Unity Catalog write to {target_table}.")
+            return
+
+        logger.info(f"Appending Bronze batch to {target_table}.")
+        bronze_df.write.format("delta").mode("append").saveAsTable(target_table)
+
 
 if __name__ == "__main__":
-    logging.basicConfig(level=logging.INFO)
-    spark = get_local_spark()
-    
-    # Use Python to recursively find all payload.json files
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
+    spark = get_spark("Bronze-Loader-Test")
+
     base_raw_path = Path("local_data/raw/source=coingecko")
     payload_files = list(base_raw_path.rglob("payload.json"))
-    
+
     if not payload_files:
         logger.error(f"No payload.json files found in {base_raw_path.absolute()}")
-        exit(1)
-        
-    # Convert Paths to plain strings and enforce forward slashes for PySpark
-    exact_file_uris = [p.absolute().as_posix() for p in payload_files]
-    logger.info(f"Passing {len(exact_file_uris)} exact file paths to PySpark.")
-    
+        raise SystemExit(1)
+
+    exact_file_paths = [p.absolute().as_posix() for p in payload_files]
+    logger.info(f"Passing {len(exact_file_paths)} exact file paths to PySpark.")
+
     loader = BronzeLoader(spark)
-    bronze_df = loader.load_raw_to_dataframe(exact_file_uris)
-    
+    bronze_df = loader.load_raw_to_dataframe(exact_file_paths)
+
     print("\n--- SCHEMA ENFORCED ---")
     bronze_df.printSchema()
-    
+
     print("\n--- BRONZE DATAFRAME PREVIEW ---")
     bronze_df.show(5, truncate=False)

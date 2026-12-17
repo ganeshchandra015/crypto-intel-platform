@@ -1,46 +1,79 @@
-# We now have a decoupled API Client (coingecko_client.py) and a Storage Writer (storage_writer.py).
-# We will orchestrate both by a central script. 
-# This central script acts as the entry point for our Databricks Workflow.
-
+import sys
 import logging
 import argparse
+from pathlib import Path
+
+# Ensure repo root is importable when executed directly (e.g., Databricks Python script task)
+REPO_ROOT = str(Path(__file__).resolve().parents[2])
+if REPO_ROOT not in sys.path:
+    sys.path.insert(0, REPO_ROOT)
 
 from src.ingestion.coingecko_client import CoinGeckoClient
 from src.ingestion.storage_writer import RawStorageWriter
 
-# Set up logging
-logging.basicConfig(level = logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
+logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
 logger = logging.getLogger(__name__)
 
-def main(use_fixture: bool):
-    """
-    Orchestrates the ingestion process.
-    
-    1. Initialize the CoinGeckoClient (no API key needed for fixture/free tier right now).
-    2. Initialize the RawStorageWriter.
-    3. Fetch the market data using the client.
-    4. Log the number of records retrieved.
-    5. Pass the payload to the writer's write_local() method. 
-       (Pass source_system="coingecko" and endpoint="/coins/markets").
-    6. Log the final saved path.
-    """
+
+def get_dbutils():
+    """Dynamically retrieves Databricks dbutils if running in the cloud environment."""
+    try:
+        from pyspark.dbutils import DBUtils
+        from pyspark.sql import SparkSession
+
+        spark = SparkSession.builder.getOrCreate()
+        return DBUtils(spark)
+    except Exception:
+        try:
+            from databricks.sdk.runtime import dbutils
+
+            return dbutils
+        except Exception:
+            return None
+
+
+def main(use_fixture: bool, base_path: str) -> None:
     logger.info(f"Starting ingestion run. Mode: {'FIXTURE' if use_fixture else 'LIVE'}")
-    client = CoinGeckoClient()
-    writer = RawStorageWriter()
-    # 3. Fetch the market data using the client.
+    logger.info(f"Target Storage Path: {base_path}")
+
+    dbutils = get_dbutils()
+    api_key = None
+
+    if dbutils and not use_fixture:
+        try:
+            api_key = dbutils.secrets.get(scope="kv-crypto-intel-dev", key="coingecko-api-key")
+            logger.info("Successfully retrieved API key from Azure Key Vault-backed scope.")
+        except Exception as e:
+            logger.warning(f"Could not retrieve API key from Key Vault (falling back to public tier): {e}")
+
+    client = CoinGeckoClient(api_key=api_key)
+    writer = RawStorageWriter(base_path=base_path)
+
     payload = client.get_market_data(use_fixture=use_fixture)
-    # 4. Log the number of records retrieved.
     logger.info(f"Retrieved {len(payload)} records from CoinGecko API.")
-    # 5. Pass the payload to the writer's write_local() method.
-    saved_path = writer.write_local(payload=payload, source_system="coingecko", endpoint="/coins/markets")
-    # 6. Log the final saved path.
+
+    saved_path = writer.write(
+        payload=payload,
+        source_system="coingecko",
+        endpoint="/coins/markets",
+        dbutils=dbutils,
+    )
     logger.info(f"Successfully wrote raw data and metadata to: {saved_path}")
-    
-    
+
+
 if __name__ == "__main__":
-    # We use argparse so we can trigger different modes from the command line
     parser = argparse.ArgumentParser(description="Run Crypto-Intel Ingestion")
-    parser.add_argument("--use-fixture", action="store_true", help="Use local mock data instead of live API")
+    parser.add_argument(
+        "--use-fixture",
+        action="store_true",
+        help="Use local mock data instead of live API",
+    )
+    parser.add_argument(
+        "--base-path",
+        type=str,
+        default="local_data/raw",
+        help="Target storage path (local or abfss://)",
+    )
     args = parser.parse_args()
-    
-    main(use_fixture=args.use_fixture)
+
+    main(use_fixture=args.use_fixture, base_path=args.base_path)
