@@ -3,13 +3,19 @@ import logging
 import argparse
 from pathlib import Path
 
-# Ensure repo root is importable when executed directly (e.g., Databricks Python script task)
-REPO_ROOT = str(Path(__file__).resolve().parents[2])
+# Ensure repo root is importable locally and on Databricks (where exec() omits __file__)
+if "__file__" in globals():
+    REPO_ROOT = str(Path(__file__).resolve().parents[2])
+else:
+    cwd = Path.cwd().resolve()
+    REPO_ROOT = str(next((p for p in [cwd, *cwd.parents] if (p / "src").is_dir()), cwd))
+
 if REPO_ROOT not in sys.path:
     sys.path.insert(0, REPO_ROOT)
 
 from src.ingestion.coingecko_client import CoinGeckoClient
 from src.ingestion.storage_writer import RawStorageWriter
+
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
 logger = logging.getLogger(__name__)
