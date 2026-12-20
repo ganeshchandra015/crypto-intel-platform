@@ -47,7 +47,7 @@ def main(use_fixture: bool, base_path: str) -> None:
 
     if dbutils and not use_fixture:
         try:
-            api_key = dbutils.secrets.get(scope="kv-crypto-intel-dev", key="coingecko-api-key")
+            api_key = dbutils.secrets.get(scope="kv-crypto-intel-dev", key="crypto-intel-secrets")
             logger.info("Successfully retrieved API key from Azure Key Vault-backed scope.")
         except Exception as e:
             logger.warning(f"Could not retrieve API key from Key Vault (falling back to public tier): {e}")
