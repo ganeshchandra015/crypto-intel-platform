@@ -18,19 +18,41 @@ class BronzeLoader:
 
     def _get_raw_schema(self) -> StructType:
         """
-        Explicit schema contract for incoming CoinGecko /coins/markets JSON payloads.
+        Explicit schema contract covering all 26 incoming CoinGecko /coins/markets fields.
         Uses DoubleType for numeric financials so fractional API values are preserved
-        and safely cast to DECIMAL in Silver.
+        and safely cast to DECIMAL in Silver, while keeping timestamp strings unparsed
+        so malformed dates are caught in quarantine rather than silently nulled.
         """
         return StructType([
             StructField("id", StringType(), True),
             StructField("symbol", StringType(), True),
             StructField("name", StringType(), True),
+            StructField("image", StringType(), True),
             StructField("current_price", DoubleType(), True),
             StructField("market_cap", DoubleType(), True),
-            StructField("total_volume", DoubleType(), True),
-            StructField("price_change_24h", DoubleType(), True),
             StructField("market_cap_rank", LongType(), True),
+            StructField("fully_diluted_valuation", DoubleType(), True),
+            StructField("total_volume", DoubleType(), True),
+            StructField("high_24h", DoubleType(), True),
+            StructField("low_24h", DoubleType(), True),
+            StructField("price_change_24h", DoubleType(), True),
+            StructField("price_change_percentage_24h", DoubleType(), True),
+            StructField("market_cap_change_24h", DoubleType(), True),
+            StructField("market_cap_change_percentage_24h", DoubleType(), True),
+            StructField("circulating_supply", DoubleType(), True),
+            StructField("total_supply", DoubleType(), True),
+            StructField("max_supply", DoubleType(), True),
+            StructField("ath", DoubleType(), True),
+            StructField("ath_change_percentage", DoubleType(), True),
+            StructField("ath_date", StringType(), True),
+            StructField("atl", DoubleType(), True),
+            StructField("atl_change_percentage", DoubleType(), True),
+            StructField("atl_date", StringType(), True),
+            StructField("roi", StructType([
+                StructField("currency", StringType(), True),
+                StructField("percentage", DoubleType(), True),
+                StructField("times", DoubleType(), True),
+            ]), True),
             StructField("last_updated", StringType(), True),
         ])
 
@@ -62,7 +84,13 @@ class BronzeLoader:
             return
 
         logger.info(f"Appending Bronze batch to {target_table}.")
-        bronze_df.write.format("delta").mode("append").saveAsTable(target_table)
+        (
+            bronze_df.write
+            .format("delta")
+            .mode("append")
+            .option("mergeSchema", "true")
+            .saveAsTable(target_table)
+        )
 
 
 if __name__ == "__main__":

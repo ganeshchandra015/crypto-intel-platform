@@ -63,3 +63,8 @@
 - [x] **Week 1:** Ingestion Engine (`coingecko_client.py`), Storage Writer (`storage_writer.py`), and Orchestrator (`run_ingestion.py`) built, decoupled, and tested locally.
 - [x] **Week 2:** Medallion Architecture validated locally. Built Explicit Schema loader (`bronze_loader.py`), Quarantine Engine (`quarantine.py`), Idempotent Upsert logic (`silver_loader.py`), and shared Spark utility (`spark_utils.py`).
 - [x] **DevOps Baseline:** Configured `.gitignore`, initialized clean project repo, pushed to GitHub, and connected to Databricks Git Folders.
+
+## Post-Project Optimization Backlog
+- [ ] **Raw Format Optimization (NDJSON / Size-Based Writer):** Evaluate switching `RawStorageWriter` from pretty-printed JSON arrays (`multiLine=true`) to newline-delimited JSON (NDJSON) when payload size exceeds a configurable threshold, and compare Spark read plans and per-row `_corrupt_record` handling across both formats.
+- [ ] **Cost-Aware Cadence & Backfill Note (ADR Update):** Document the decision to run daily/weekly incremental batches instead of hourly runs to minimize Databricks compute spend, plus the 1-year historical backfill approach.
+
