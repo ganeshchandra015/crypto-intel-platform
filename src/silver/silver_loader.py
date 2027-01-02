@@ -164,7 +164,17 @@ class SilverLoader:
             )
             .withSchemaEvolution()
             .whenMatchedUpdateAll(
-                condition="target.record_hash IS NULL OR target.record_hash <> source.record_hash"
+                condition="""
+                    (target.last_updated IS NULL AND source.last_updated IS NOT NULL)
+                    OR source.last_updated > target.last_updated
+                    OR (
+                        source.last_updated = target.last_updated
+                        AND (
+                            target.record_hash IS NULL
+                            OR target.record_hash <> source.record_hash
+                        )
+                    )
+                """
             )
             .whenNotMatchedInsertAll()
             .execute()

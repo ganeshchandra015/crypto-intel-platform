@@ -61,12 +61,7 @@ class BronzeLoader:
         Reads raw JSON payloads using the explicit schema and appends lineage metadata.
         Uses _metadata.file_path for Unity Catalog compatibility.
         """
-        df = (
-            self.spark.read
-            .option("multiLine", "true")
-            .schema(self.raw_schema)
-            .json(raw_path)
-        )
+        df =   self.spark.read.option("multiLine", "true").schema(self.raw_schema).json(raw_path)
 
         return (
             df.withColumn("_ingested_at", F.current_timestamp())
